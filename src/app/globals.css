@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f2eee3;
+  --color-paper-deep: #e9e3d0;
+  --color-ink: #0b0b0b;
+  --color-navy: #1b2d5e;
+  --color-coral: #ff4d1f;
+  --color-paid: #1e6f50;
+  --color-partial: #a8690d;
+  --color-line: rgba(27, 45, 94, 0.18);
+  --color-line-strong: rgba(27, 45, 94, 0.4);
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Spline Sans Mono Variable", ui-monospace, "SF Mono", monospace;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: rgba(255, 77, 31, 0.22);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-coral);
+  outline-offset: 2px;
+}
+
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Classic ledger double rule: a heavy line over a hairline. */
+.rule-double {
+  border-top: 3px solid var(--color-navy);
+  position: relative;
+}
+.rule-double::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--color-navy);
+}
+
+/* Rubber-stamp status marks. */
+.stamp {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  border: 2px solid currentColor;
+  border-radius: 3px;
+  padding: 2px 8px;
+  display: inline-block;
+  transform: rotate(-2deg);
+  line-height: 1.5;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.stamp-lg {
+  font-size: 15px;
+  padding: 7px 18px;
+  border-width: 3px;
+}
+.stamp-paid {
+  color: var(--color-paid);
+}
+.stamp-partial {
+  color: var(--color-partial);
+}
+.stamp-pending {
+  color: var(--color-coral);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
