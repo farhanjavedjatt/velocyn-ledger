@@ -1,15 +1,24 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { toCents } from "@/lib/money";
+import { requireMember } from "@/lib/auth";
+import { logActivity } from "@/lib/activity";
+import { fmtUSD, toCents } from "@/lib/money";
 
 export const runtime = "nodejs";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const RECURRING = new Set(["one_time", "monthly", "yearly"]);
 
+// Creates a ledger entry. kind: "expense" (default) or "income"; an
+// income entry's payments are receipts of agency money.
 export async function POST(req: Request) {
+  const me = await requireMember();
+  if (me instanceof NextResponse) return me;
+
   const body = await req.json().catch(() => null);
   if (!body) return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+
+  const kind = body.kind === "income" ? "income" : "expense";
 
   const description = String(body.description || "").trim();
   if (!description) {
@@ -22,7 +31,8 @@ export async function POST(req: Request) {
   }
 
   const recurring = RECURRING.has(body.recurring) ? body.recurring : "one_time";
-  const category = String(body.category || "Services").trim() || "Services";
+  const defaultCategory = kind === "income" ? "Client work" : "Services";
+  const category = String(body.category || defaultCategory).trim() || defaultCategory;
   const notes = body.notes ? String(body.notes).trim() : null;
 
   let amount_cents: number | null = null;
@@ -34,15 +44,16 @@ export async function POST(req: Request) {
   }
 
   const db = getDb();
-  const expenseId = Number(
+  const entryId = Number(
     db
       .prepare(
-        "INSERT INTO expenses (date, category, description, recurring, amount_cents, notes) VALUES (?, ?, ?, ?, ?, ?)"
+        "INSERT INTO expenses (kind, date, category, description, recurring, amount_cents, notes, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
       )
-      .run(date, category, description, recurring, amount_cents, notes).lastInsertRowid
+      .run(kind, date, category, description, recurring, amount_cents, notes, me.id)
+      .lastInsertRowid
   );
 
-  // Optional: record who paid it right away (the common case).
+  // Optional: record who paid (or received) it right away, the common case.
   const ip = body.initial_payment;
   if (ip && ip.member_id && amount_cents != null) {
     const member = db.prepare("SELECT id FROM members WHERE id = ?").get(Number(ip.member_id));
@@ -54,11 +65,18 @@ export async function POST(req: Request) {
           : amount_cents;
       if (payCents != null && payCents > 0) {
         db.prepare(
-          "INSERT INTO expense_payments (expense_id, member_id, amount_cents, date) VALUES (?, ?, ?, ?)"
-        ).run(expenseId, Number(ip.member_id), payCents, payDate);
+          "INSERT INTO expense_payments (expense_id, member_id, amount_cents, date, created_by) VALUES (?, ?, ?, ?, ?)"
+        ).run(entryId, Number(ip.member_id), payCents, payDate, me.id);
       }
     }
   }
 
-  return NextResponse.json({ id: expenseId }, { status: 201 });
+  logActivity(
+    me.id,
+    "entry.add",
+    `added ${kind} “${description}” (${amount_cents != null ? fmtUSD(amount_cents) : "amount TBD"})`,
+    "entry",
+    entryId
+  );
+  return NextResponse.json({ id: entryId }, { status: 201 });
 }

@@ -5,8 +5,10 @@ export interface MathMember {
   name: string;
 }
 
-export interface PaymentRow {
+export interface ContributionRow {
   member_id: number;
+  // Positive: cash fronted on an expense. Negative: agency income the
+  // member collected personally and now holds for the group.
   amount_cents: number;
 }
 
@@ -19,21 +21,26 @@ export interface SettlementRow {
 /**
  * Equal-split settlement over the given members, exact to the cent.
  *
- * Model: every expense payment is cash one member fronted for the group.
+ * Model: every contribution is signed cash a member moved for the group.
+ * An expense payment is positive (they fronted money); an income receipt
+ * is negative (they collected agency money and hold it for everyone).
  * Instead of dividing by N and rounding (which leaks half-cents and makes
- * cards disagree with each other), each payer's total is allocated into N
- * whole-cent slices that sum to it exactly. Leftover cents go to whoever
- * has the smallest running share so far, ties broken by member id, so the
- * result is deterministic and the spread between any two shares is at
- * most one cent.
+ * cards disagree with each other), each member's net contribution is
+ * allocated into N whole-cent slices that sum to it exactly. Leftover
+ * cents go to whoever has the smallest running share so far, ties broken
+ * by member id, so the result is deterministic and the spread between
+ * any two shares is at most one cent. The same allocation works for
+ * negative totals: floor division rounds down, so the leftover is still
+ * 0..n-1 cents handed to the smallest shares.
  *
  * From those slices everything else is derived with integer arithmetic:
  *
- *   share(i)     = sum of i's slices across all payers
+ *   share(i)     = sum of i's slices across all contributors
+ *                  (everyone's slice of net spend: expenses minus income)
  *   cell(i -> j) = max(0, slice(i of j) - slice(j of i)
  *                          - reimbursed(i -> j) + reimbursed(j -> i))
  *   net(i)       = column(i) - row(i)
- *                = paid(i) + sent(i) - received(i) - share(i)   exactly
+ *                = paid(i) - collected(i) + sent(i) - received(i) - share(i)
  *
  * So the matrix, the balance cards, the transfer plan, and the totals all
  * tie to the penny: balances sum to zero, owes equals share minus fronted,
@@ -41,26 +48,35 @@ export interface SettlementRow {
  */
 export function computeSettlement(
   members: MathMember[],
-  payments: PaymentRow[],
+  contributions: ContributionRow[],
   settlements: SettlementRow[]
 ): { balances: Balance[]; matrix: MatrixCell[]; transfers: Transfer[]; share_cents: number } {
   const n = members.length;
   const byId = new Map(members.map((m) => [m.id, m]));
   const ordered = [...members].sort((a, b) => a.id - b.id);
 
-  const paid = new Map<number, number>();
+  const paid = new Map<number, number>(); // positive fronts only, for display
+  const collected = new Map<number, number>(); // income receipts, positive figure
+  const contrib = new Map<number, number>(); // signed net, drives the math
   const sent = new Map<number, number>();
   const received = new Map<number, number>();
   for (const m of members) {
     paid.set(m.id, 0);
+    collected.set(m.id, 0);
+    contrib.set(m.id, 0);
     sent.set(m.id, 0);
     received.set(m.id, 0);
   }
 
   let total = 0;
-  for (const p of payments) {
+  for (const p of contributions) {
     if (!byId.has(p.member_id)) continue;
-    paid.set(p.member_id, (paid.get(p.member_id) || 0) + p.amount_cents);
+    if (p.amount_cents >= 0) {
+      paid.set(p.member_id, (paid.get(p.member_id) || 0) + p.amount_cents);
+    } else {
+      collected.set(p.member_id, (collected.get(p.member_id) || 0) - p.amount_cents);
+    }
+    contrib.set(p.member_id, (contrib.get(p.member_id) || 0) + p.amount_cents);
     total += p.amount_cents;
   }
 
@@ -82,7 +98,7 @@ export function computeSettlement(
   }
 
   for (const payer of ordered) {
-    const pj = paid.get(payer.id) || 0;
+    const pj = contrib.get(payer.id) || 0;
     const base = n > 0 ? Math.floor(pj / n) : 0;
     const extra = pj - base * n; // 0..n-1 leftover cents
     for (const m of members) slice.get(m.id)!.set(payer.id, base);
@@ -139,6 +155,7 @@ export function computeSettlement(
     member_id: m.id,
     name: m.name,
     paid_cents: paid.get(m.id) || 0,
+    collected_cents: collected.get(m.id) || 0,
     share_cents: shareById.get(m.id) || 0,
     sent_cents: sent.get(m.id) || 0,
     received_cents: received.get(m.id) || 0,

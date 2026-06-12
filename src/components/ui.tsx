@@ -2,11 +2,12 @@
 
 import { useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
+import type { EntryKind, EntryStatus } from "@/lib/types";
 
 export type Mutate = (path: string, method: string, body?: unknown) => Promise<boolean>;
 
 type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "primary" | "ghost" | "danger" | "subtle";
+  variant?: "primary" | "income" | "ghost" | "danger" | "subtle";
   size?: "sm" | "md";
 };
 
@@ -17,6 +18,8 @@ export function Btn({ variant = "primary", size = "md", className = "", ...props
   const variants = {
     primary:
       "border-2 border-ink/85 bg-coral text-ink shadow-[2px_2px_0_0_rgba(11,11,11,0.85)] hover:bg-[#ff6238] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none",
+    income:
+      "border-2 border-ink/85 bg-paid text-paper shadow-[2px_2px_0_0_rgba(11,11,11,0.85)] hover:bg-[#1a7d58] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none",
     ghost: "border-2 border-navy text-navy hover:bg-navy hover:text-paper",
     danger: "border-2 border-transparent text-coral hover:bg-coral/10",
     subtle: "text-navy/70 underline-offset-4 hover:text-navy hover:underline",
@@ -87,7 +90,58 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
   );
 }
 
-export function Stamp({ status }: { status: "paid" | "partial" | "pending" }) {
-  const label = status === "paid" ? "Paid" : status === "partial" ? "Partial" : "Pending";
+export function Stamp({ status, kind = "expense" }: { status: EntryStatus; kind?: EntryKind }) {
+  const label =
+    status === "paid"
+      ? kind === "income"
+        ? "Received"
+        : "Paid"
+      : status === "partial"
+      ? "Partial"
+      : "Pending";
   return <span className={`stamp stamp-${status}`}>{label}</span>;
+}
+
+const AVATAR_SIZES = {
+  sm: "h-6 w-6 text-[9px]",
+  md: "h-8 w-8 text-[11px]",
+  lg: "h-11 w-11 text-sm",
+};
+
+export function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+export function Avatar({
+  name,
+  hue,
+  size = "md",
+}: {
+  name: string;
+  hue: number;
+  size?: keyof typeof AVATAR_SIZES;
+}) {
+  return (
+    <span
+      aria-hidden
+      className={`inline-flex shrink-0 items-center justify-center rounded-[3px] border-2 border-ink/80 font-mono font-bold ${AVATAR_SIZES[size]}`}
+      style={{
+        backgroundColor: `hsl(${hue} 60% 85%)`,
+        color: `hsl(${hue} 55% 26%)`,
+      }}
+    >
+      {initialsOf(name)}
+    </span>
+  );
+}
+
+export function RoleStamp() {
+  return (
+    <span className="inline-block rounded-[2px] border border-navy px-1.5 py-px align-middle font-mono text-[8px] font-bold uppercase tracking-[0.14em] text-navy">
+      Admin
+    </span>
+  );
 }

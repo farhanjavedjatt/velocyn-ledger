@@ -17,7 +17,11 @@ function assert(cond: boolean, label: string) {
   console.log("ok:", label);
 }
 
-function cell(matrix: any[], from: number, to: number) {
+function cell(
+  matrix: Array<{ from_id: number; to_id: number; amount_cents: number }>,
+  from: number,
+  to: number
+) {
   return matrix.find((c) => c.from_id === from && c.to_id === to)!.amount_cents;
 }
 
@@ -26,12 +30,16 @@ function assertCoherent(r: ReturnType<typeof computeSettlement>, label: string) 
   const sum = r.balances.reduce((a, b) => a + b.net_cents, 0);
   assert(sum === 0, `${label} balances sum to zero`);
   for (const b of r.balances) {
-    const identity = b.paid_cents + b.sent_cents - b.received_cents - b.share_cents;
-    assert(b.net_cents === identity, `${label} ${b.name}: net equals paid+sent-received-share`);
+    const identity =
+      b.paid_cents - b.collected_cents + b.sent_cents - b.received_cents - b.share_cents;
+    assert(
+      b.net_cents === identity,
+      `${label} ${b.name}: net equals paid-collected+sent-received-share`
+    );
   }
-  const totalPaid = r.balances.reduce((a, b) => a + b.paid_cents, 0);
+  const totalNet = r.balances.reduce((a, b) => a + b.paid_cents - b.collected_cents, 0);
   const totalShare = r.balances.reduce((a, b) => a + b.share_cents, 0);
-  assert(totalShare === totalPaid, `${label} shares sum exactly to total spend`);
+  assert(totalShare === totalNet, `${label} shares sum exactly to net spend`);
   const shares = r.balances.map((b) => b.share_cents);
   assert(Math.max(...shares) - Math.min(...shares) <= 1, `${label} share spread is at most one cent`);
   for (const b of r.balances) {
@@ -146,6 +154,82 @@ function assertCoherent(r: ReturnType<typeof computeSettlement>, label: string) 
     ]
   );
   assertCoherent(r, "S6");
+}
+
+// Scenario 7: income only. Mahroz collects a 60.00 client payment; he
+// owes everyone else their equal cut and nobody else owes anything.
+{
+  const r = computeSettlement(members, [{ member_id: 2, amount_cents: -6000 }], []);
+  assertCoherent(r, "S7");
+  const mahroz = r.balances.find((b) => b.member_id === 2)!;
+  assert(mahroz.collected_cents === 6000, "S7 Mahroz shows 60.00 collected");
+  assert(mahroz.paid_cents === 0, "S7 collecting income is not fronting");
+  assert(mahroz.share_cents === -1000, "S7 shares are negative: each is owed 10.00");
+  assert(mahroz.net_cents === -5000, "S7 Mahroz owes the other five their cuts");
+  for (const id of [1, 3, 4, 5, 6]) {
+    assert(cell(r.matrix, 2, id) === 1000, `S7 Mahroz owes member ${id} exactly 10.00`);
+  }
+  assert(r.transfers.length === 5, "S7 plan pays each of the other five once");
+}
+
+// Scenario 8: expenses and income together. Farhan fronted 86.07, Mahroz
+// collected 30.00; the board splits the net 56.07 spend.
+{
+  const r = computeSettlement(
+    members,
+    [
+      { member_id: 1, amount_cents: 8607 },
+      { member_id: 2, amount_cents: -3000 },
+    ],
+    []
+  );
+  assertCoherent(r, "S8");
+  const by = (id: number) => r.balances.find((b) => b.member_id === id)!;
+  const totalShare = r.balances.reduce((a, b) => a + b.share_cents, 0);
+  assert(totalShare === 5607, "S8 shares sum to net spend 56.07");
+  assert(by(1).net_cents === 8607 - by(1).share_cents, "S8 Farhan is owed his front minus share");
+  assert(by(2).net_cents === -3000 - by(2).share_cents, "S8 Mahroz owes what he holds plus share");
+  assert(cell(r.matrix, 2, 1) > 0, "S8 the income holder owes the big spender");
+}
+
+// Scenario 9: income larger than spend, plus a part-distribution already
+// paid out. Invariants must hold with negative shares.
+{
+  const r = computeSettlement(
+    members,
+    [
+      { member_id: 1, amount_cents: 2500 },
+      { member_id: 4, amount_cents: -10001 },
+    ],
+    [{ from_member: 4, to_member: 3, amount_cents: 700 }]
+  );
+  assertCoherent(r, "S9");
+  const saif = r.balances.find((b) => b.member_id === 4)!;
+  assert(saif.collected_cents === 10001, "S9 Saif holds 100.01 of income");
+  assert(saif.sent_cents === 700, "S9 the early payout counts as sent");
+}
+
+// Scenario 10: executing the suggested plan with income on the board
+// settles everyone exactly, same as it does for pure expenses.
+{
+  const cash = [
+    { member_id: 1, amount_cents: 8607 },
+    { member_id: 2, amount_cents: -6000 },
+    { member_id: 5, amount_cents: 1234 },
+  ];
+  const base = computeSettlement(members, cash, []);
+  const paybacks = base.transfers.map((t) => ({
+    from_member: t.from_id,
+    to_member: t.to_id,
+    amount_cents: t.amount_cents,
+  }));
+  const after = computeSettlement(members, cash, paybacks);
+  // The matrix may keep zero-sum cycles (paying a creditor more than your
+  // pairwise cell passes the surplus onward), but every net must hit zero
+  // and the books must stay coherent.
+  assertCoherent(after, "S10");
+  assert(after.transfers.length === 0, "S10 executing the plan settles everyone");
+  assert(after.balances.every((b) => b.net_cents === 0), "S10 every balance is exactly zero");
 }
 
 console.log("all settlement math checks passed");

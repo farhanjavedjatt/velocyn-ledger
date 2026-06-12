@@ -2,9 +2,11 @@
 
 import { useMemo, useState } from "react";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
-import type { Expense, Summary } from "@/lib/types";
+import type { Entry, EntryKind } from "@/lib/types";
 import { fmtDate, fmtPKR, fmtRate, fmtUSD, todayISO } from "@/lib/money";
-import { Btn, Field, Modal, Stamp, inputCls, type Mutate } from "@/components/ui";
+import { Btn, Field, Modal, Stamp, inputCls } from "@/components/ui";
+import { useLedger } from "@/components/ledger-context";
+import MemberChip from "@/components/MemberChip";
 
 const RECURRING_LABEL: Record<string, string> = {
   one_time: "one-time",
@@ -12,11 +14,27 @@ const RECURRING_LABEL: Record<string, string> = {
   yearly: "yearly",
 };
 
-export default function LedgerView({ s, mutate }: { s: Summary; mutate: Mutate }) {
+type Filter = "all" | EntryKind;
+
+export default function LedgerView() {
+  const { s, isAdmin, mutate } = useLedger();
+  const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<number | null>(null);
-  const [form, setForm] = useState<"new" | Expense | null>(null);
-  const [payFor, setPayFor] = useState<Expense | null>(null);
+  const [form, setForm] = useState<{ kind: EntryKind; entry: Entry | null } | null>(null);
+  const [payFor, setPayFor] = useState<Entry | null>(null);
   const [rateBusy, setRateBusy] = useState<string | null>(null);
+
+  const counts = useMemo(() => {
+    let expense = 0;
+    let income = 0;
+    for (const e of s.entries) {
+      if (e.kind === "income") income++;
+      else expense++;
+    }
+    return { all: s.entries.length, expense, income };
+  }, [s.entries]);
+
+  const visible = filter === "all" ? s.entries : s.entries.filter((e) => e.kind === filter);
 
   async function getRate(date: string) {
     setRateBusy(date);
@@ -24,30 +42,60 @@ export default function LedgerView({ s, mutate }: { s: Summary; mutate: Mutate }
     setRateBusy(null);
   }
 
-  async function removeExpense(e: Expense) {
-    if (!window.confirm(`Delete "${e.description}" and its payment history?`)) return;
+  async function removeEntry(e: Entry) {
+    if (!window.confirm(`Delete "${e.description}" and its ${e.kind === "income" ? "receipt" : "payment"} history?`))
+      return;
     await mutate(`/api/expenses/${e.id}`, "DELETE");
   }
 
-  async function removePayment(id: number) {
-    if (!window.confirm("Delete this payment record?")) return;
+  async function removePayment(id: number, kind: EntryKind) {
+    if (!window.confirm(`Delete this ${kind === "income" ? "receipt" : "payment"} record?`)) return;
     await mutate(`/api/payments/${id}`, "DELETE");
   }
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-4">
-        <p className="font-mono text-xs text-ink/55">
-          {s.expenses.length} {s.expenses.length === 1 ? "item" : "items"} on the books
-        </p>
-        <Btn onClick={() => setForm("new")}>
-          <Plus size={16} /> Add expense
-        </Btn>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <div className="flex items-center gap-1.5">
+          {(
+            [
+              ["all", "All"],
+              ["expense", "Expenses"],
+              ["income", "Income"],
+            ] as Array<[Filter, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setFilter(id)}
+              className={`cursor-pointer rounded-[3px] border-2 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.12em] transition-colors ${
+                filter === id
+                  ? "border-navy bg-navy text-paper"
+                  : "border-navy/25 text-ink/55 hover:border-navy/60 hover:text-navy"
+              }`}
+            >
+              {label} <span className={filter === id ? "text-paper/70" : "text-coral"}>{counts[id]}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          <Btn size="sm" onClick={() => setForm({ kind: "expense", entry: null })}>
+            <Plus size={15} /> Expense
+          </Btn>
+          <Btn size="sm" variant="income" onClick={() => setForm({ kind: "income", entry: null })}>
+            <Plus size={15} /> Income
+          </Btn>
+        </div>
       </div>
 
-      {s.expenses.length === 0 ? (
+      {visible.length === 0 ? (
         <div className="mt-6 border-2 border-dashed border-navy/30 px-6 py-12 text-center">
-          <p className="font-mono text-sm text-ink/55">The book is empty. Add the first expense.</p>
+          <p className="font-mono text-sm text-ink/55">
+            {filter === "income"
+              ? "No income on the books yet. May it come soon."
+              : filter === "expense"
+              ? "No expenses recorded."
+              : "The book is empty. Add the first entry."}
+          </p>
         </div>
       ) : (
         <div className="mt-4 overflow-x-auto">
@@ -62,22 +110,23 @@ export default function LedgerView({ s, mutate }: { s: Summary; mutate: Mutate }
                 </Th>
                 <Th>Status</Th>
                 <Th right className="hidden sm:table-cell">
-                  Paid
+                  By
                 </Th>
                 <Th> </Th>
               </tr>
             </thead>
             <tbody>
-              {s.expenses.map((e) => (
+              {visible.map((e) => (
                 <Row
                   key={e.id}
                   e={e}
+                  isAdmin={isAdmin}
                   open={expanded === e.id}
                   onToggle={() => setExpanded(expanded === e.id ? null : e.id)}
                   onPay={() => setPayFor(e)}
-                  onEdit={() => setForm(e)}
-                  onDelete={() => removeExpense(e)}
-                  onDeletePayment={removePayment}
+                  onEdit={() => setForm({ kind: e.kind, entry: e })}
+                  onDelete={() => removeEntry(e)}
+                  onDeletePayment={(id) => removePayment(id, e.kind)}
                   onGetRate={getRate}
                   rateBusy={rateBusy}
                 />
@@ -88,9 +137,9 @@ export default function LedgerView({ s, mutate }: { s: Summary; mutate: Mutate }
       )}
 
       {form ? (
-        <ExpenseForm s={s} initial={form === "new" ? null : form} onClose={() => setForm(null)} mutate={mutate} />
+        <EntryForm kind={form.kind} initial={form.entry} onClose={() => setForm(null)} />
       ) : null}
-      {payFor ? <PaymentModal s={s} expense={payFor} onClose={() => setPayFor(null)} mutate={mutate} /> : null}
+      {payFor ? <PaymentModal entry={payFor} onClose={() => setPayFor(null)} /> : null}
     </div>
   );
 }
@@ -117,6 +166,7 @@ function Th({
 
 function Row({
   e,
+  isAdmin,
   open,
   onToggle,
   onPay,
@@ -126,7 +176,8 @@ function Row({
   onGetRate,
   rateBusy,
 }: {
-  e: Expense;
+  e: Entry;
+  isAdmin: boolean;
   open: boolean;
   onToggle: () => void;
   onPay: () => void;
@@ -136,8 +187,9 @@ function Row({
   onGetRate: (date: string) => void;
   rateBusy: string | null;
 }) {
+  const income = e.kind === "income";
   const remaining = e.amount_cents != null ? Math.max(0, e.amount_cents - e.paid_cents) : null;
-  const payers = [...new Set(e.payments.map((p) => p.member_name))];
+  const payers = [...new Map(e.payments.map((p) => [p.member_id, p.member_name])).entries()];
 
   return (
     <>
@@ -151,13 +203,17 @@ function Row({
         <td className="py-3 pr-3">
           <p className="font-bold text-navy">{e.description}</p>
           <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-ink/45">
-            {e.category} {"\u00B7"} {RECURRING_LABEL[e.recurring]}
+            {income ? <span className="font-bold text-paid">income · </span> : null}
+            {e.category} {"·"} {RECURRING_LABEL[e.recurring]}
           </p>
         </td>
         <td className="whitespace-nowrap py-3 pr-3 text-right font-mono">
           {e.amount_cents != null ? (
             <>
-              <p className="font-bold text-ink">{fmtUSD(e.amount_cents)}</p>
+              <p className={`font-bold ${income ? "text-paid" : "text-ink"}`}>
+                {income ? "+" : ""}
+                {fmtUSD(e.amount_cents)}
+              </p>
               <p className="text-[11px] text-ink/55">
                 {e.pkr_amount != null ? fmtPKR(e.pkr_amount) : e.date ? "PKR pending" : ""}
               </p>
@@ -169,7 +225,7 @@ function Row({
         <td className="hidden whitespace-nowrap py-3 pr-3 text-right font-mono text-xs md:table-cell">
           {e.effective_rate != null ? (
             <>
-              <p className="text-ink/80">{"\u20A8"}{fmtRate(e.effective_rate)}</p>
+              <p className="text-ink/80">{"₨"}{fmtRate(e.effective_rate)}</p>
               <p className="text-[10px] text-ink/45">
                 {e.rate_source === "manual"
                   ? "manual"
@@ -190,25 +246,26 @@ function Row({
               {rateBusy === e.date ? "Fetching" : "Get rate"}
             </button>
           ) : (
-            <span className="text-ink/30">{"\u00B7"}</span>
+            <span className="text-ink/30">{"·"}</span>
           )}
         </td>
         <td className="py-3 pr-3">
-          <Stamp status={e.status} />
+          <Stamp status={e.status} kind={e.kind} />
         </td>
-        <td className="hidden whitespace-nowrap py-3 pr-3 text-right font-mono text-xs text-ink/70 sm:table-cell">
+        <td
+          className="hidden whitespace-nowrap py-3 pr-3 text-right font-mono text-xs text-ink/70 sm:table-cell"
+          onClick={(ev) => ev.stopPropagation()}
+        >
           {e.paid_cents > 0 ? (
-            e.status === "paid" ? (
-              payers.length === 1 ? (
-                payers[0]
-              ) : (
-                `${payers.length} payers`
-              )
+            e.status === "paid" && payers.length === 1 ? (
+              <MemberChip id={payers[0][0]}>{payers[0][1]}</MemberChip>
+            ) : e.status === "paid" ? (
+              `${payers.length} ${income ? "receivers" : "payers"}`
             ) : (
               `${fmtUSD(e.paid_cents)} of ${e.amount_cents != null ? fmtUSD(e.amount_cents) : "TBD"}`
             )
           ) : (
-            <span className="text-ink/30">{"\u00B7"}</span>
+            <span className="text-ink/30">{"·"}</span>
           )}
         </td>
         <td className="py-3 text-right">
@@ -227,38 +284,59 @@ function Row({
                 {e.payments.map((p) => (
                   <li key={p.id} className="flex items-center gap-3 font-mono text-xs text-ink/80">
                     <span className="text-ink/50">{fmtDate(p.date)}</span>
-                    <span className="font-bold text-navy">{p.member_name}</span>
-                    <span className="font-bold">{fmtUSD(p.amount_cents)}</span>
+                    <MemberChip id={p.member_id} className="font-bold text-navy">
+                      {p.member_name}
+                    </MemberChip>
+                    <span className={`font-bold ${income ? "text-paid" : ""}`}>
+                      {income ? "+" : ""}
+                      {fmtUSD(p.amount_cents)}
+                    </span>
                     {p.note ? <span className="text-ink/50">{p.note}</span> : null}
-                    <button
-                      onClick={() => onDeletePayment(p.id)}
-                      aria-label="Delete payment"
-                      className="cursor-pointer text-ink/35 hover:text-coral"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    {isAdmin ? (
+                      <button
+                        onClick={() => onDeletePayment(p.id)}
+                        aria-label={income ? "Delete receipt" : "Delete payment"}
+                        className="cursor-pointer text-ink/35 hover:text-coral"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    ) : null}
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="font-mono text-xs text-ink/50">No payments recorded yet.</p>
+              <p className="font-mono text-xs text-ink/50">
+                {income ? "No money received yet." : "No payments recorded yet."}
+              </p>
             )}
 
             {remaining != null && remaining > 0 ? (
-              <p className="mt-2 font-mono text-xs font-bold text-coral">Remaining {fmtUSD(remaining)}</p>
+              <p className="mt-2 font-mono text-xs font-bold text-coral">
+                {income ? "Awaited" : "Remaining"} {fmtUSD(remaining)}
+              </p>
             ) : null}
             {e.notes ? <p className="mt-2 text-xs text-ink/60">{e.notes}</p> : null}
+            {e.created_by != null && e.created_by_name ? (
+              <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.1em] text-ink/40">
+                entered by{" "}
+                <MemberChip id={e.created_by} className="text-ink/60">
+                  {e.created_by_name}
+                </MemberChip>
+              </p>
+            ) : null}
 
             <div className="mt-3 flex flex-wrap gap-2">
-              <Btn size="sm" onClick={onPay}>
-                Record payment
+              <Btn size="sm" variant={income ? "income" : "primary"} onClick={onPay}>
+                {income ? "Record money received" : "Record payment"}
               </Btn>
               <Btn size="sm" variant="ghost" onClick={onEdit}>
                 Edit
               </Btn>
-              <Btn size="sm" variant="danger" onClick={onDelete}>
-                Delete
-              </Btn>
+              {isAdmin ? (
+                <Btn size="sm" variant="danger" onClick={onDelete}>
+                  Delete
+                </Btn>
+              ) : null}
             </div>
           </td>
         </tr>
@@ -267,23 +345,25 @@ function Row({
   );
 }
 
-function ExpenseForm({
-  s,
+function EntryForm({
+  kind,
   initial,
   onClose,
-  mutate,
 }: {
-  s: Summary;
-  initial: Expense | null;
+  kind: EntryKind;
+  initial: Entry | null;
   onClose: () => void;
-  mutate: Mutate;
 }) {
+  const { s, mutate } = useLedger();
+  const income = kind === "income";
+  const defaultCategory = income ? "Client work" : "Services";
+
   const [description, setDescription] = useState(initial?.description ?? "");
   const [amount, setAmount] = useState(
     initial?.amount_cents != null ? (initial.amount_cents / 100).toFixed(2) : ""
   );
   const [date, setDate] = useState(initial?.date ?? todayISO());
-  const [category, setCategory] = useState(initial?.category ?? "Services");
+  const [category, setCategory] = useState(initial?.category ?? defaultCategory);
   const [recurring, setRecurring] = useState(initial?.recurring ?? "one_time");
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [payer, setPayer] = useState<string>("");
@@ -291,8 +371,13 @@ function ExpenseForm({
   const [busy, setBusy] = useState(false);
 
   const categories = useMemo(
-    () => [...new Set(["Services", ...s.expenses.map((e) => e.category)])],
-    [s.expenses]
+    () => [
+      ...new Set([
+        defaultCategory,
+        ...s.entries.filter((e) => e.kind === kind).map((e) => e.category),
+      ]),
+    ],
+    [s.entries, kind, defaultCategory]
   );
 
   async function submit() {
@@ -308,6 +393,7 @@ function ExpenseForm({
           fx_rate: fxRate.trim() === "" ? null : fxRate,
         })
       : await mutate("/api/expenses", "POST", {
+          kind,
           description,
           amount: amount.trim() === "" ? null : amount,
           date: date || null,
@@ -321,14 +407,17 @@ function ExpenseForm({
   }
 
   return (
-    <Modal title={initial ? "Edit expense" : "Add expense"} onClose={onClose}>
+    <Modal
+      title={initial ? (income ? "Edit income" : "Edit expense") : income ? "Add income" : "Add expense"}
+      onClose={onClose}
+    >
       <div className="space-y-4">
         <Field label="Description">
           <input
             className={inputCls}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Upwork Agency Connects"
+            placeholder={income ? "Upwork milestone — Acme site" : "Upwork Agency Connects"}
             autoFocus
           />
         </Field>
@@ -343,7 +432,7 @@ function ExpenseForm({
               placeholder="20.00"
             />
           </Field>
-          <Field label="Purchase date">
+          <Field label={income ? "Income date" : "Purchase date"}>
             <input className={inputCls} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
         </div>
@@ -354,9 +443,9 @@ function ExpenseForm({
               className={inputCls}
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              list="vl-categories"
+              list={`vl-categories-${kind}`}
             />
-            <datalist id="vl-categories">
+            <datalist id={`vl-categories-${kind}`}>
               {categories.map((c) => (
                 <option key={c} value={c} />
               ))}
@@ -374,7 +463,7 @@ function ExpenseForm({
         {initial ? (
           <Field
             label="Rate override (PKR per USD)"
-            hint="Blank uses the market rate from the purchase date. Set this if your bank charged a different rate."
+            hint="Blank uses the market rate from the entry date. Set this if the bank used a different rate."
           >
             <input
               className={inputCls}
@@ -386,10 +475,12 @@ function ExpenseForm({
           </Field>
         ) : (
           <Field
-            label="Paid by (optional)"
+            label={income ? "Received by (optional)" : "Paid by (optional)"}
             hint={
               amount.trim() === ""
-                ? "Add an amount to record a payment right away"
+                ? `Add an amount to record ${income ? "a receipt" : "a payment"} right away`
+                : income
+                ? "Records the full amount as received on the income date"
                 : "Records a full payment dated to the purchase date"
             }
           >
@@ -425,7 +516,7 @@ function ExpenseForm({
           <Btn variant="ghost" onClick={onClose}>
             Cancel
           </Btn>
-          <Btn onClick={submit} disabled={busy || description.trim() === ""}>
+          <Btn variant={income ? "income" : "primary"} onClick={submit} disabled={busy || description.trim() === ""}>
             {initial ? "Save changes" : "Add to ledger"}
           </Btn>
         </div>
@@ -434,19 +525,11 @@ function ExpenseForm({
   );
 }
 
-function PaymentModal({
-  s,
-  expense,
-  onClose,
-  mutate,
-}: {
-  s: Summary;
-  expense: Expense;
-  onClose: () => void;
-  mutate: Mutate;
-}) {
+function PaymentModal({ entry, onClose }: { entry: Entry; onClose: () => void }) {
+  const { s, mutate } = useLedger();
+  const income = entry.kind === "income";
   const remaining =
-    expense.amount_cents != null ? Math.max(0, expense.amount_cents - expense.paid_cents) : null;
+    entry.amount_cents != null ? Math.max(0, entry.amount_cents - entry.paid_cents) : null;
   const activeMembers = s.members.filter((m) => m.active === 1);
 
   const [memberId, setMemberId] = useState<string>(activeMembers[0] ? String(activeMembers[0].id) : "");
@@ -457,7 +540,7 @@ function PaymentModal({
 
   async function submit() {
     setBusy(true);
-    const ok = await mutate(`/api/expenses/${expense.id}/payments`, "POST", {
+    const ok = await mutate(`/api/expenses/${entry.id}/payments`, "POST", {
       member_id: Number(memberId),
       amount,
       date,
@@ -468,18 +551,23 @@ function PaymentModal({
   }
 
   return (
-    <Modal title="Record payment" onClose={onClose}>
+    <Modal title={income ? "Record money received" : "Record payment"} onClose={onClose}>
       <div className="space-y-4">
         <div className="border-2 border-line bg-white/40 px-3 py-2">
-          <p className="font-bold text-navy">{expense.description}</p>
+          <p className="font-bold text-navy">{entry.description}</p>
           <p className="font-mono text-[11px] text-ink/60">
-            {expense.amount_cents != null
-              ? `${fmtUSD(expense.amount_cents)} total \u00B7 ${fmtUSD(expense.paid_cents)} paid so far`
-              : "Amount not set yet. This payment still counts toward the books."}
+            {entry.amount_cents != null
+              ? `${fmtUSD(entry.amount_cents)} total · ${fmtUSD(entry.paid_cents)} ${
+                  income ? "received" : "paid"
+                } so far`
+              : "Amount not set yet. This still counts toward the books."}
           </p>
         </div>
 
-        <Field label="Who paid">
+        <Field
+          label={income ? "Who received it" : "Who paid"}
+          hint={income ? "The member holding this money for the agency." : undefined}
+        >
           <select className={inputCls} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
             {activeMembers.map((m) => (
               <option key={m.id} value={m.id}>
@@ -494,7 +582,7 @@ function PaymentModal({
             label="Amount USD"
             hint={
               remaining != null && remaining > 0
-                ? `Remaining ${fmtUSD(remaining)}. A smaller amount records an installment.`
+                ? `${income ? "Awaited" : "Remaining"} ${fmtUSD(remaining)}. A smaller amount records an installment.`
                 : undefined
             }
           >
@@ -506,7 +594,7 @@ function PaymentModal({
               placeholder="10.00"
             />
           </Field>
-          <Field label="Payment date">
+          <Field label="Date">
             <input className={inputCls} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
         </div>
@@ -516,7 +604,7 @@ function PaymentModal({
             className={inputCls}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="First installment"
+            placeholder={income ? "Client wire, first half" : "First installment"}
           />
         </Field>
 
@@ -524,8 +612,12 @@ function PaymentModal({
           <Btn variant="ghost" onClick={onClose}>
             Cancel
           </Btn>
-          <Btn onClick={submit} disabled={busy || amount.trim() === "" || memberId === ""}>
-            Record payment
+          <Btn
+            variant={income ? "income" : "primary"}
+            onClick={submit}
+            disabled={busy || amount.trim() === "" || memberId === ""}
+          >
+            {income ? "Record receipt" : "Record payment"}
           </Btn>
         </div>
       </div>

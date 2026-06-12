@@ -2,22 +2,68 @@ import { getDb } from "./db";
 import { backfillRates, getLatestRate } from "./fx";
 import { computeSettlement } from "./settlement";
 import { usdToPkr } from "./money";
-import type { Expense, ExpenseStatus, Member, Payment, Settlement, Summary } from "./types";
+import type { SessionMember } from "./auth";
+import type { Entry, EntryStatus, Member, Payment, Settlement, Summary } from "./types";
 
-export async function getSummary(): Promise<Summary> {
+interface MemberRow extends Omit<Member, "claimed" | "invite_code"> {
+  password_hash: string | null;
+  invite_code: string | null;
+}
+
+/**
+ * What one member is allowed to see of another. Bank details disappear
+ * unless the member shares them (you always see your own); invite codes
+ * are for admins only; password hashes never leave the server.
+ */
+function publicMember(m: MemberRow, viewer: SessionMember): Member {
+  const showBank = viewer.id === m.id || m.share_bank_info === 1;
+  return {
+    id: m.id,
+    name: m.name,
+    active: m.active,
+    created_at: m.created_at,
+    role: m.role,
+    username: m.username,
+    claimed: m.password_hash != null ? 1 : 0,
+    email: m.email,
+    avatar_hue: m.avatar_hue ?? 0,
+    share_bank_info: m.share_bank_info,
+    bank_name: showBank ? m.bank_name : null,
+    account_title: showBank ? m.account_title : null,
+    account_number: showBank ? m.account_number : null,
+    iban: showBank ? m.iban : null,
+    payment_note: showBank ? m.payment_note : null,
+    invite_code: viewer.role === "admin" ? m.invite_code : null,
+  };
+}
+
+export async function getSummary(viewer: SessionMember): Promise<Summary> {
   const db = getDb();
 
-  const members = db
-    .prepare("SELECT id, name, active, created_at FROM members ORDER BY id")
-    .all() as unknown as Member[];
-
-  const expenseRows = db
+  const memberRows = db
     .prepare(
-      `SELECT id, date, category, description, recurring, amount_cents, fx_rate, fx_source, notes, created_at
-       FROM expenses
-       ORDER BY (date IS NULL) DESC, date DESC, id DESC`
+      `SELECT id, name, active, created_at, role, username, password_hash, invite_code,
+              email, avatar_hue, share_bank_info, bank_name, account_title, account_number,
+              iban, payment_note
+       FROM members ORDER BY id`
     )
-    .all() as unknown as Array<Omit<Expense, "payments" | "paid_cents" | "status" | "effective_rate" | "rate_quote_date" | "rate_source" | "pkr_amount">>;
+    .all() as unknown as MemberRow[];
+  const members = memberRows.map((m) => publicMember(m, viewer));
+  const me = members.find((m) => m.id === viewer.id);
+
+  const entryRows = db
+    .prepare(
+      `SELECT e.id, e.kind, e.date, e.category, e.description, e.recurring, e.amount_cents,
+              e.fx_rate, e.fx_source, e.notes, e.created_by, c.name AS created_by_name
+       FROM expenses e LEFT JOIN members c ON c.id = e.created_by
+       ORDER BY (e.date IS NULL) DESC, e.date DESC, e.id DESC`
+    )
+    .all() as unknown as Array<
+    Omit<
+      Entry,
+      "payments" | "paid_cents" | "status" | "effective_rate" | "rate_quote_date" | "rate_source" | "pkr_amount"
+    >
+  >;
 
   const paymentRows = db
     .prepare(
@@ -38,12 +84,12 @@ export async function getSummary(): Promise<Summary> {
     )
     .all() as unknown as Settlement[];
 
-  // Backfill market rates for any expense date we have not seen yet.
-  const datedExpenses = expenseRows.filter((e) => e.date);
+  // Backfill market rates for any entry date we have not seen yet.
+  const datedEntries = entryRows.filter((e) => e.date);
   const knownRates = new Set(
     (db.prepare("SELECT date FROM fx_rates").all() as Array<{ date: string }>).map((r) => r.date)
   );
-  const missingDates = [...new Set(datedExpenses.map((e) => e.date as string))].filter(
+  const missingDates = [...new Set(datedEntries.map((e) => e.date as string))].filter(
     (d) => !knownRates.has(d)
   );
   if (missingDates.length > 0) {
@@ -61,18 +107,18 @@ export async function getSummary(): Promise<Summary> {
     ).map((r) => [r.date, r])
   );
 
-  const paymentsByExpense = new Map<number, Payment[]>();
+  const paymentsByEntry = new Map<number, Payment[]>();
   for (const p of paymentRows) {
-    const list = paymentsByExpense.get(p.expense_id) || [];
+    const list = paymentsByEntry.get(p.expense_id) || [];
     list.push(p);
-    paymentsByExpense.set(p.expense_id, list);
+    paymentsByEntry.set(p.expense_id, list);
   }
 
   const stillMissing: string[] = [];
-  const expenses: Expense[] = expenseRows.map((e) => {
-    const payments = paymentsByExpense.get(e.id) || [];
+  const entries: Entry[] = entryRows.map((e) => {
+    const payments = paymentsByEntry.get(e.id) || [];
     const paid_cents = payments.reduce((a, p) => a + p.amount_cents, 0);
-    let status: ExpenseStatus = "pending";
+    let status: EntryStatus = "pending";
     if (e.amount_cents != null && e.amount_cents > 0) {
       if (paid_cents >= e.amount_cents) status = "paid";
       else if (paid_cents > 0) status = "partial";
@@ -102,10 +148,18 @@ export async function getSummary(): Promise<Summary> {
     };
   });
 
+  // Expense payments are money fronted (+); income receipts are agency
+  // money a member holds for the group (-). The settlement splits the net.
+  const kindByEntry = new Map(entryRows.map((e) => [e.id, e.kind]));
+  const contributions = paymentRows.map((p) => ({
+    member_id: p.member_id,
+    amount_cents: kindByEntry.get(p.expense_id) === "income" ? -p.amount_cents : p.amount_cents,
+  }));
+
   const activeMembers = members.filter((m) => m.active === 1);
   const { balances, matrix, transfers, share_cents } = computeSettlement(
     activeMembers.map((m) => ({ id: m.id, name: m.name })),
-    paymentRows.map((p) => ({ member_id: p.member_id, amount_cents: p.amount_cents })),
+    contributions,
     settlements.map((s) => ({
       from_member: s.from_member,
       to_member: s.to_member,
@@ -113,37 +167,54 @@ export async function getSummary(): Promise<Summary> {
     }))
   );
 
-  const spent_cents = paymentRows.reduce((a, p) => a + p.amount_cents, 0);
+  let spent_cents = 0;
+  let earned_cents = 0;
+  for (const p of paymentRows) {
+    if (kindByEntry.get(p.expense_id) === "income") earned_cents += p.amount_cents;
+    else spent_cents += p.amount_cents;
+  }
+
   // An item with no amount set can still have real money paid on it, so
-  // committed takes whichever is larger per expense. It can never be
-  // smaller than spent.
-  const committed_cents = expenses.reduce(
-    (a, e) => a + Math.max(e.amount_cents ?? 0, e.paid_cents),
-    0
-  );
+  // committed takes whichever is larger per entry. It can never be
+  // smaller than the cash already moved.
+  let committed_cents = 0;
+  let expected_income_cents = 0;
+  for (const e of entries) {
+    const v = Math.max(e.amount_cents ?? 0, e.paid_cents);
+    if (e.kind === "income") expected_income_cents += v;
+    else committed_cents += v;
+  }
+
   const outstanding_cents = balances.reduce((a, b) => a + Math.max(0, b.net_cents), 0);
 
   let spent_pkr: number | null = 0;
-  for (const e of expenses) {
+  let earned_pkr: number | null = 0;
+  for (const e of entries) {
     if (e.amount_cents == null) continue;
-    if (e.pkr_amount == null) {
-      spent_pkr = null;
-      break;
+    if (e.kind === "income") {
+      if (earned_pkr == null) continue;
+      earned_pkr = e.pkr_amount == null ? null : earned_pkr + e.pkr_amount;
+    } else {
+      if (spent_pkr == null) continue;
+      spent_pkr = e.pkr_amount == null ? null : spent_pkr + e.pkr_amount;
     }
-    spent_pkr += e.pkr_amount;
   }
 
   const latest = await getLatestRate();
 
   return {
+    me: me!,
     members,
-    expenses,
+    entries,
     settlements,
     totals: {
       spent_cents,
+      earned_cents,
       committed_cents,
+      expected_income_cents,
       outstanding_cents,
       spent_pkr,
+      earned_pkr,
       share_cents,
       active_count: activeMembers.length,
     },

@@ -2,9 +2,11 @@
 
 import { useMemo, useState } from "react";
 import { MoveRight, Trash2 } from "lucide-react";
-import type { Summary, Transfer } from "@/lib/types";
+import type { Transfer } from "@/lib/types";
 import { fmtDate, fmtPKR, fmtUSD, todayISO, usdToPkr } from "@/lib/money";
-import { Btn, Field, Modal, inputCls, type Mutate } from "@/components/ui";
+import { Btn, Field, Modal, inputCls } from "@/components/ui";
+import { useLedger } from "@/components/ledger-context";
+import MemberChip from "@/components/MemberChip";
 
 interface Prefill {
   from?: number;
@@ -12,7 +14,8 @@ interface Prefill {
   amount?: string;
 }
 
-export default function SettlementView({ s, mutate }: { s: Summary; mutate: Mutate }) {
+export default function SettlementView() {
+  const { s, isAdmin, mutate } = useLedger();
   const [reimburse, setReimburse] = useState<Prefill | null>(null);
   const [hover, setHover] = useState<{ r: number; c: number } | null>(null);
 
@@ -25,7 +28,7 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
   const matrixMembers = s.balances;
 
   async function removeSettlement(id: number) {
-    if (!window.confirm("Delete this reimbursement record?")) return;
+    if (!window.confirm("Delete this payment record?")) return;
     await mutate(`/api/settlements/${id}`, "DELETE");
   }
 
@@ -51,7 +54,7 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
         ) : (
           <>
             <p className="mt-1 font-mono text-[11px] text-ink/50">
-              The fewest payments that clear the board.
+              The fewest payments that clear the board. Hover a name for their bank details.
             </p>
             <ul className="mt-3 space-y-2">
               {s.transfers.map((t, i) => (
@@ -60,9 +63,13 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
                   className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-2 border-navy/30 bg-white/40 px-4 py-3"
                 >
                   <span className="flex items-center gap-2 font-mono text-sm">
-                    <span className="font-bold text-navy">{t.from_name}</span>
+                    <MemberChip id={t.from_id} className="font-bold text-navy">
+                      {t.from_name}
+                    </MemberChip>
                     <MoveRight size={15} className="text-coral" />
-                    <span className="font-bold text-navy">{t.to_name}</span>
+                    <MemberChip id={t.to_id} className="font-bold text-navy">
+                      {t.to_name}
+                    </MemberChip>
                   </span>
                   <span className="flex items-center gap-4">
                     <span className="text-right">
@@ -71,7 +78,7 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
                       </span>
                       {s.rates.today != null ? (
                         <span className="block font-mono text-[10px] text-ink/50">
-                          {"\u2248"} {fmtPKR(usdToPkr(t.amount_cents, s.rates.today))} today
+                          {"≈"} {fmtPKR(usdToPkr(t.amount_cents, s.rates.today))} today
                         </span>
                       ) : null}
                     </span>
@@ -91,7 +98,9 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {s.balances.map((b) => (
             <div key={b.member_id} className="border-2 border-line bg-white/30 p-4">
-              <p className="font-extrabold text-navy">{b.name}</p>
+              <p className="font-extrabold text-navy">
+                <MemberChip id={b.member_id}>{b.name}</MemberChip>
+              </p>
               {b.net_cents > 0 ? (
                 <p className="mt-1 font-mono text-sm font-bold text-paid">gets back {fmtUSD(b.net_cents)}</p>
               ) : b.net_cents < 0 ? (
@@ -100,9 +109,11 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
                 <p className="mt-1 font-mono text-sm text-ink/45">settled</p>
               )}
               <p className="mt-1 font-mono text-[11px] text-ink/55">
-                fronted {fmtUSD(b.paid_cents)} {"\u00B7"} share {fmtUSD(b.share_cents)}
-                {b.sent_cents > 0 ? ` \u00B7 repaid ${fmtUSD(b.sent_cents)}` : ""}
-                {b.received_cents > 0 ? ` \u00B7 received ${fmtUSD(b.received_cents)}` : ""}
+                fronted {fmtUSD(b.paid_cents)}
+                {b.collected_cents > 0 ? ` · collected ${fmtUSD(b.collected_cents)}` : ""}
+                {` · share ${fmtUSD(b.share_cents)}`}
+                {b.sent_cents > 0 ? ` · repaid ${fmtUSD(b.sent_cents)}` : ""}
+                {b.received_cents > 0 ? ` · received ${fmtUSD(b.received_cents)}` : ""}
               </p>
             </div>
           ))}
@@ -119,7 +130,7 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
             <thead>
               <tr>
                 <th className="border-b-2 border-navy py-2 pr-3 text-left font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-navy/60">
-                  owes {"\u2193"}
+                  owes {"↓"}
                 </th>
                 {matrixMembers.map((m) => (
                   <th
@@ -141,7 +152,7 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
                       hover && hover.r === row.member_id ? "bg-navy/[0.07]" : ""
                     }`}
                   >
-                    {row.name}
+                    <MemberChip id={row.member_id}>{row.name}</MemberChip>
                   </td>
                   {matrixMembers.map((col) => {
                     const cents = cellMap.get(`${row.member_id}:${col.member_id}`) ?? 0;
@@ -154,7 +165,7 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
                           lit ? "bg-navy/[0.07]" : ""
                         } ${cents > 0 ? "font-bold text-ink" : "text-ink/25"}`}
                       >
-                        {cents > 0 ? fmtUSD(cents) : "\u00B7"}
+                        {cents > 0 ? fmtUSD(cents) : "·"}
                       </td>
                     );
                   })}
@@ -179,42 +190,38 @@ export default function SettlementView({ s, mutate }: { s: Summary; mutate: Muta
               <li key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-ink/80">
                 <span className="text-ink/50">{fmtDate(x.date)}</span>
                 <span>
-                  <span className="font-bold text-navy">{x.from_name}</span> paid{" "}
-                  <span className="font-bold text-navy">{x.to_name}</span>
+                  <MemberChip id={x.from_member} className="font-bold text-navy">
+                    {x.from_name}
+                  </MemberChip>{" "}
+                  paid{" "}
+                  <MemberChip id={x.to_member} className="font-bold text-navy">
+                    {x.to_name}
+                  </MemberChip>
                 </span>
                 <span className="font-bold">{fmtUSD(x.amount_cents)}</span>
                 {x.note ? <span className="text-ink/50">{x.note}</span> : null}
-                <button
-                  onClick={() => removeSettlement(x.id)}
-                  aria-label="Delete record"
-                  className="cursor-pointer text-ink/35 hover:text-coral"
-                >
-                  <Trash2 size={13} />
-                </button>
+                {isAdmin ? (
+                  <button
+                    onClick={() => removeSettlement(x.id)}
+                    aria-label="Delete record"
+                    className="cursor-pointer text-ink/35 hover:text-coral"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
         )}
       </section>
 
-      {reimburse ? (
-        <ReimburseModal s={s} prefill={reimburse} onClose={() => setReimburse(null)} mutate={mutate} />
-      ) : null}
+      {reimburse ? <ReimburseModal prefill={reimburse} onClose={() => setReimburse(null)} /> : null}
     </div>
   );
 }
 
-function ReimburseModal({
-  s,
-  prefill,
-  onClose,
-  mutate,
-}: {
-  s: Summary;
-  prefill: Prefill;
-  onClose: () => void;
-  mutate: Mutate;
-}) {
+function ReimburseModal({ prefill, onClose }: { prefill: Prefill; onClose: () => void }) {
+  const { s, mutate } = useLedger();
   const active = s.members.filter((m) => m.active === 1);
   const [from, setFrom] = useState<string>(prefill.from ? String(prefill.from) : "");
   const [to, setTo] = useState<string>(prefill.to ? String(prefill.to) : "");
@@ -226,7 +233,7 @@ function ReimburseModal({
   const amountNum = parseFloat(amount);
   const pkrHint =
     s.rates.today != null && isFinite(amountNum) && amountNum > 0
-      ? `\u2248 ${fmtPKR(usdToPkr(Math.round(amountNum * 100), s.rates.today))} at the current rate`
+      ? `≈ ${fmtPKR(usdToPkr(Math.round(amountNum * 100), s.rates.today))} at the current rate`
       : undefined;
 
   async function submit() {

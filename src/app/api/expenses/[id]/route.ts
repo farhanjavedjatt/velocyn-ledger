@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { toCents } from "@/lib/money";
+import { requireAdmin, requireMember } from "@/lib/auth";
+import { logActivity } from "@/lib/activity";
+import { fmtUSD, toCents } from "@/lib/money";
 
 export const runtime = "nodejs";
 
@@ -8,13 +10,18 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const RECURRING = new Set(["one_time", "monthly", "yearly"]);
 
 export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const me = await requireMember();
+  if (me instanceof NextResponse) return me;
+
   const { id } = await ctx.params;
   const body = await req.json().catch(() => null);
   if (!body) return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
 
   const db = getDb();
-  const existing = db.prepare("SELECT id FROM expenses WHERE id = ?").get(Number(id));
-  if (!existing) return NextResponse.json({ error: "Expense not found." }, { status: 404 });
+  const existing = db
+    .prepare("SELECT id, kind, description FROM expenses WHERE id = ?")
+    .get(Number(id)) as { id: number; kind: string; description: string } | undefined;
+  if (!existing) return NextResponse.json({ error: "Entry not found." }, { status: 404 });
 
   const sets: string[] = [];
   const vals: Array<string | number | null> = [];
@@ -34,8 +41,9 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
     vals.push(date);
   }
   if ("category" in body) {
+    const fallback = existing.kind === "income" ? "Client work" : "Services";
     sets.push("category = ?");
-    vals.push(String(body.category || "Services").trim() || "Services");
+    vals.push(String(body.category || fallback).trim() || fallback);
   }
   if ("recurring" in body && RECURRING.has(body.recurring)) {
     sets.push("recurring = ?");
@@ -75,15 +83,44 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   if (sets.length === 0) return NextResponse.json({ ok: true });
 
   db.prepare(`UPDATE expenses SET ${sets.join(", ")} WHERE id = ?`).run(...vals, Number(id));
+  logActivity(
+    me.id,
+    "entry.edit",
+    `edited ${existing.kind} “${existing.description}”`,
+    "entry",
+    existing.id
+  );
   return NextResponse.json({ ok: true });
 }
 
 export async function DELETE(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const me = await requireAdmin();
+  if (me instanceof NextResponse) return me;
+
   const { id } = await ctx.params;
   const db = getDb();
-  const res = db.prepare("DELETE FROM expenses WHERE id = ?").run(Number(id));
-  if (res.changes === 0) {
-    return NextResponse.json({ error: "Expense not found." }, { status: 404 });
-  }
+  const existing = db
+    .prepare("SELECT id, kind, description, amount_cents FROM expenses WHERE id = ?")
+    .get(Number(id)) as
+    | { id: number; kind: string; description: string; amount_cents: number | null }
+    | undefined;
+  if (!existing) return NextResponse.json({ error: "Entry not found." }, { status: 404 });
+
+  const payments = (
+    db.prepare("SELECT COUNT(*) AS c FROM expense_payments WHERE expense_id = ?").get(existing.id) as {
+      c: number;
+    }
+  ).c;
+
+  db.prepare("DELETE FROM expenses WHERE id = ?").run(existing.id);
+  logActivity(
+    me.id,
+    "entry.delete",
+    `deleted ${existing.kind} “${existing.description}” (${
+      existing.amount_cents != null ? fmtUSD(existing.amount_cents) : "amount TBD"
+    })${payments > 0 ? ` and ${payments} ${payments === 1 ? "record" : "records"}` : ""}`,
+    "entry",
+    existing.id
+  );
   return NextResponse.json({ ok: true });
 }
