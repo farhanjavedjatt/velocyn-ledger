@@ -150,7 +150,9 @@ export default function App({ initialMe }: { initialMe: InitialMe }) {
       </header>
 
       {notice ? (
-        <div className="mt-4 flex items-center justify-between gap-3 border-2 border-coral bg-coral/10 px-4 py-2">
+        // Fixed and above modal overlays (z-50), so errors raised from a
+        // form inside a modal are still visible and dismissable.
+        <div className="fixed left-1/2 top-4 z-[70] flex w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 items-center justify-between gap-3 border-2 border-coral bg-paper px-4 py-2 shadow-[4px_4px_0_0_rgba(11,11,11,0.45)]">
           <p className="font-mono text-xs text-ink">{notice}</p>
           <button
             onClick={() => setNotice(null)}

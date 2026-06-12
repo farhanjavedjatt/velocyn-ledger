@@ -11,9 +11,11 @@ const CARD_W = 300;
 const CARD_EST_H = 320;
 
 /**
- * Every member name in the app renders through this. Hover (or tap, on
- * touch) opens the member's profile card: who they are, where their
- * balance stands, and the payment details they chose to share.
+ * Every member name in the app renders through this. Hovering opens a
+ * transient profile card; clicking, tapping, or pressing Enter/Space
+ * pins it (keyboard activation moves focus into the card so the copy
+ * buttons are reachable). Escape or clicking elsewhere closes a pinned
+ * card and hands focus back to the name.
  */
 export default function MemberChip({
   id,
@@ -28,12 +30,14 @@ export default function MemberChip({
   const member = s.members.find((m) => m.id === id);
 
   const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number; above: boolean }>({
     top: 0,
     left: 0,
     above: false,
   });
   const triggerRef = useRef<HTMLSpanElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -52,6 +56,11 @@ export default function MemberChip({
     setOpen(true);
   }, [place]);
 
+  const close = useCallback(() => {
+    setOpen(false);
+    setPinned(false);
+  }, []);
+
   const scheduleShow = useCallback(() => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
     openTimer.current = setTimeout(show, 150);
@@ -59,26 +68,57 @@ export default function MemberChip({
 
   const scheduleHide = useCallback(() => {
     if (openTimer.current) clearTimeout(openTimer.current);
+    if (pinned) return;
     closeTimer.current = setTimeout(() => setOpen(false), 250);
-  }, []);
+  }, [pinned]);
 
   const cancelHide = useCallback(() => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
   }, []);
 
+  const togglePinned = useCallback(
+    (focusCard: boolean) => {
+      if (open && pinned) {
+        close();
+        return;
+      }
+      show();
+      setPinned(true);
+      if (focusCard) {
+        // Card mounts in a portal; focus its first control next frame so
+        // keyboard users can reach the copy buttons.
+        requestAnimationFrame(() => {
+          cardRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+        });
+      }
+    },
+    [open, pinned, show, close]
+  );
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        const hadFocusInCard = cardRef.current?.contains(document.activeElement) ?? false;
+        close();
+        if (hadFocusInCard) triggerRef.current?.focus();
+      }
     };
-    const onScroll = () => setOpen(false);
+    const onScroll = () => close();
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (cardRef.current?.contains(t) || triggerRef.current?.contains(t)) return;
+      close();
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener("scroll", onScroll, true);
+    document.addEventListener("mousedown", onDown);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("mousedown", onDown);
     };
-  }, [open]);
+  }, [open, close]);
 
   useEffect(
     () => () => {
@@ -94,15 +134,23 @@ export default function MemberChip({
     <>
       <span
         ref={triggerRef}
+        role="button"
         tabIndex={0}
+        aria-expanded={open}
+        aria-haspopup="dialog"
         onMouseEnter={scheduleShow}
         onMouseLeave={scheduleHide}
         onFocus={show}
         onBlur={scheduleHide}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            togglePinned(true);
+          }
+        }}
         onClick={(e) => {
           e.stopPropagation();
-          if (open) setOpen(false);
-          else show();
+          togglePinned(false);
         }}
         className={`cursor-pointer underline decoration-dotted decoration-navy/40 underline-offset-2 hover:decoration-coral focus:outline-none focus-visible:decoration-coral ${className}`}
       >
@@ -111,6 +159,7 @@ export default function MemberChip({
       {open
         ? createPortal(
             <ProfileCard
+              ref={cardRef}
               memberId={member.id}
               pos={pos}
               onEnter={cancelHide}
@@ -124,11 +173,13 @@ export default function MemberChip({
 }
 
 function ProfileCard({
+  ref,
   memberId,
   pos,
   onEnter,
   onLeave,
 }: {
+  ref: React.Ref<HTMLDivElement>;
   memberId: number;
   pos: { top: number; left: number; above: boolean };
   onEnter: () => void;
@@ -150,9 +201,12 @@ function ProfileCard({
 
   return (
     <div
-      role="tooltip"
+      ref={ref}
+      role="dialog"
+      aria-label={`${m.name} profile`}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
+      onFocus={onEnter}
       onClick={(e) => e.stopPropagation()}
       className="fixed z-[60] border-2 border-navy bg-paper shadow-[5px_5px_0_0_rgba(27,45,94,0.35)]"
       style={{
@@ -218,13 +272,11 @@ function ProfileCard({
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <li className="flex items-center gap-2 font-mono text-[11px]">
-      <span className="w-14 shrink-0 text-[9px] font-bold uppercase tracking-[0.12em] text-ink/45">
+    <li className="flex items-start gap-2 font-mono text-[11px]">
+      <span className="w-14 shrink-0 pt-px text-[9px] font-bold uppercase tracking-[0.12em] text-ink/45">
         {label}
       </span>
-      <span className="min-w-0 flex-1 truncate text-ink/85" title={value}>
-        {value}
-      </span>
+      <span className="min-w-0 flex-1 break-all text-ink/85">{value}</span>
       <button
         aria-label={`Copy ${label}`}
         onClick={async () => {

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { requireMember } from "@/lib/auth";
+import { requireActiveMember } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { fmtUSD, toCents } from "@/lib/money";
 
@@ -9,7 +9,7 @@ export const runtime = "nodejs";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function POST(req: Request) {
-  const me = await requireMember();
+  const me = await requireActiveMember();
   if (me instanceof NextResponse) return me;
 
   const body = await req.json().catch(() => null);
@@ -21,15 +21,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Pick two different members." }, { status: 400 });
   }
 
+  // Inactive members are outside the split, so a payment touching one
+  // would silently vanish from the settlement board.
   const db = getDb();
-  const fromRow = db.prepare("SELECT id, name FROM members WHERE id = ?").get(from) as
+  const fromRow = db.prepare("SELECT id, name FROM members WHERE id = ? AND active = 1").get(from) as
     | { id: number; name: string }
     | undefined;
-  const toRow = db.prepare("SELECT id, name FROM members WHERE id = ?").get(to) as
+  const toRow = db.prepare("SELECT id, name FROM members WHERE id = ? AND active = 1").get(to) as
     | { id: number; name: string }
     | undefined;
   if (!fromRow || !toRow) {
-    return NextResponse.json({ error: "Member not found." }, { status: 400 });
+    return NextResponse.json({ error: "Pick two active members." }, { status: 400 });
   }
 
   const cents = toCents(body.amount);

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { requireAdmin, requireMember } from "@/lib/auth";
+import { requireAdmin, requireActiveMember } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { fmtUSD, toCents } from "@/lib/money";
 
@@ -10,7 +10,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const RECURRING = new Set(["one_time", "monthly", "yearly"]);
 
 export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const me = await requireMember();
+  const me = await requireActiveMember();
   if (me instanceof NextResponse) return me;
 
   const { id } = await ctx.params;

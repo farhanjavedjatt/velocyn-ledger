@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { requireMember } from "@/lib/auth";
+import { requireActiveMember } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { fmtUSD, toCents } from "@/lib/money";
 
@@ -9,7 +9,7 @@ export const runtime = "nodejs";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
-  const me = await requireMember();
+  const me = await requireActiveMember();
   if (me instanceof NextResponse) return me;
 
   const { id } = await ctx.params;
@@ -24,12 +24,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     | undefined;
   if (!entry) return NextResponse.json({ error: "Entry not found." }, { status: 404 });
 
+  // Inactive members are outside the split, so money recorded against
+  // them would silently vanish from the settlement board.
   const member = db
-    .prepare("SELECT id, name FROM members WHERE id = ?")
+    .prepare("SELECT id, name FROM members WHERE id = ? AND active = 1")
     .get(Number(body.member_id)) as { id: number; name: string } | undefined;
   if (!member) {
     return NextResponse.json(
-      { error: entry.kind === "income" ? "Pick who received it." : "Pick who paid." },
+      { error: entry.kind === "income" ? "Pick an active member who received it." : "Pick an active member who paid." },
       { status: 400 }
     );
   }

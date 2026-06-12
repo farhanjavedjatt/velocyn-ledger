@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import {
   clearLoginFailures,
+  clientIpKey,
   createSession,
   loginThrottled,
   normalizeUsername,
@@ -21,9 +22,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Enter your username and password." }, { status: 400 });
   }
 
-  const ip = (req.headers.get("x-forwarded-for") ?? "local").split(",")[0].trim();
-  const throttleKey = `${username}|${ip}`;
-  if (loginThrottled(throttleKey)) {
+  // Two keys: per-source for the normal case, and a per-username key
+  // with a wider limit that holds even when the source is spoofed.
+  const ipKey = `${username}|${clientIpKey(req)}`;
+  const userKey = `user|${username}`;
+  if (loginThrottled(ipKey) || loginThrottled(userKey, 30)) {
     return NextResponse.json(
       { error: "Too many attempts. Wait a few minutes and try again." },
       { status: 429 }
@@ -35,11 +38,13 @@ export async function POST(req: Request) {
     .get(username) as { id: number; name: string; password_hash: string | null } | undefined;
 
   if (!row || !verifyPassword(password, row.password_hash)) {
-    noteLoginFailure(throttleKey);
+    noteLoginFailure(ipKey);
+    noteLoginFailure(userKey);
     return NextResponse.json({ error: "Wrong username or password." }, { status: 401 });
   }
 
-  clearLoginFailures(throttleKey);
+  clearLoginFailures(ipKey);
+  clearLoginFailures(userKey);
   const token = createSession(row.id, req.headers.get("user-agent"));
   await setSessionCookie(token);
   logActivity(row.id, "auth.login", "signed in");

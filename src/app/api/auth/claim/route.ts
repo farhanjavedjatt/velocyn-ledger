@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import {
   USERNAME_RE,
+  clientIpKey,
   createSession,
   destroyMemberSessions,
   hashPassword,
@@ -24,9 +25,12 @@ export async function POST(req: Request) {
   const username = normalizeUsername(body?.username);
   const password = String(body?.password ?? "");
 
-  const ip = (req.headers.get("x-forwarded-for") ?? "local").split(",")[0].trim();
-  const throttleKey = `invite|${ip}`;
-  if (loginThrottled(throttleKey)) {
+  // Per-source key plus a global cap on invite guessing that holds even
+  // when the source header is spoofed. The code space is ~31^8, so a
+  // bounded global rate makes guessing hopeless.
+  const ipKey = `invite|${clientIpKey(req)}`;
+  const globalKey = "invite|global";
+  if (loginThrottled(ipKey) || loginThrottled(globalKey, 100)) {
     return NextResponse.json(
       { error: "Too many attempts. Wait a few minutes and try again." },
       { status: 429 }
@@ -51,7 +55,8 @@ export async function POST(req: Request) {
     .prepare("SELECT id, name, username FROM members WHERE invite_code = ?")
     .get(code) as { id: number; name: string; username: string | null } | undefined;
   if (!member) {
-    noteLoginFailure(throttleKey);
+    noteLoginFailure(ipKey);
+    noteLoginFailure(globalKey);
     return NextResponse.json({ error: "That invite code is not valid." }, { status: 400 });
   }
 
@@ -66,7 +71,7 @@ export async function POST(req: Request) {
     "UPDATE members SET username = ?, password_hash = ?, invite_code = NULL WHERE id = ?"
   ).run(username, hashPassword(password), member.id);
 
-  clearLoginFailures(throttleKey);
+  clearLoginFailures(ipKey);
   // A re-issued code is a credential reset: older sessions die with it.
   destroyMemberSessions(member.id);
   const token = createSession(member.id, req.headers.get("user-agent"));

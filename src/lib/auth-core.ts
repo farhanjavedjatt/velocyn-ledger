@@ -50,10 +50,10 @@ const ATTEMPT_LIMIT = 10;
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const attempts = new Map<string, { count: number; resetAt: number }>();
 
-export function loginThrottled(key: string): boolean {
+export function loginThrottled(key: string, limit = ATTEMPT_LIMIT): boolean {
   const hit = attempts.get(key);
   if (!hit || hit.resetAt < Date.now()) return false;
-  return hit.count >= ATTEMPT_LIMIT;
+  return hit.count >= limit;
 }
 
 export function noteLoginFailure(key: string): void {
@@ -72,6 +72,23 @@ export function noteLoginFailure(key: string): void {
 
 export function clearLoginFailures(key: string): void {
   attempts.delete(key);
+}
+
+/**
+ * Best-effort client address for throttle keys. The LAST X-Forwarded-For
+ * hop is the one appended by the platform's own proxy and is the only
+ * one a client cannot choose; the leftmost values are attacker-supplied.
+ * Throttle callers pair this with a global per-target key, so even a
+ * spoofed or absent header cannot unlock unlimited guessing.
+ */
+export function clientIpKey(req: Request): string {
+  const xff = req.headers.get("x-forwarded-for");
+  if (!xff) return "local";
+  const hops = xff
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return hops[hops.length - 1] || "local";
 }
 
 /* ------------------------------ identifiers ---------------------------- */

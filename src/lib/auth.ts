@@ -116,15 +116,27 @@ export function forbidden(message = "Only an admin can do that."): NextResponse 
   return NextResponse.json({ error: message }, { status: 403 });
 }
 
+const INACTIVE_MSG = "Your account is inactive. An admin can reactivate you.";
+
+/** Any signed-in member, active or not. Use for reads and self-management. */
 export async function requireMember(): Promise<SessionMember | NextResponse> {
   const me = await currentMember();
   return me ?? unauthorized();
+}
+
+/** A signed-in, active member. Use for anything that writes to the books. */
+export async function requireActiveMember(): Promise<SessionMember | NextResponse> {
+  const me = await currentMember();
+  if (!me) return unauthorized();
+  if (me.active !== 1) return forbidden(INACTIVE_MSG);
+  return me;
 }
 
 export async function requireAdmin(): Promise<SessionMember | NextResponse> {
   const me = await currentMember();
   if (!me) return unauthorized();
   if (me.role !== "admin") return forbidden();
+  if (me.active !== 1) return forbidden(INACTIVE_MSG);
   return me;
 }
 

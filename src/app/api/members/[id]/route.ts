@@ -152,7 +152,20 @@ export async function DELETE(_req: Request, ctx: { params: Promise<{ id: string 
     );
   }
 
-  db.prepare("DELETE FROM members WHERE id = ?").run(mid);
+  // The member may still be referenced as the creator of records that
+  // belong to other people's money. Attribution moves to the activity
+  // log (which stores names in plain text); the rows themselves stay.
+  db.exec("BEGIN");
+  try {
+    db.prepare("UPDATE expenses SET created_by = NULL WHERE created_by = ?").run(mid);
+    db.prepare("UPDATE expense_payments SET created_by = NULL WHERE created_by = ?").run(mid);
+    db.prepare("UPDATE settlements SET created_by = NULL WHERE created_by = ?").run(mid);
+    db.prepare("DELETE FROM members WHERE id = ?").run(mid);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
   logActivity(me.id, "member.remove", `removed ${member.name} from the team`, "member", mid);
   return NextResponse.json({ ok: true });
 }

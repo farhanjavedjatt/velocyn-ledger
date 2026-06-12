@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
-import { requireMember } from "@/lib/auth";
+import { requireActiveMember } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { fmtUSD, toCents } from "@/lib/money";
 
@@ -12,7 +12,7 @@ const RECURRING = new Set(["one_time", "monthly", "yearly"]);
 // Creates a ledger entry. kind: "expense" (default) or "income"; an
 // income entry's payments are receipts of agency money.
 export async function POST(req: Request) {
-  const me = await requireMember();
+  const me = await requireActiveMember();
   if (me instanceof NextResponse) return me;
 
   const body = await req.json().catch(() => null);
@@ -56,7 +56,9 @@ export async function POST(req: Request) {
   // Optional: record who paid (or received) it right away, the common case.
   const ip = body.initial_payment;
   if (ip && ip.member_id && amount_cents != null) {
-    const member = db.prepare("SELECT id FROM members WHERE id = ?").get(Number(ip.member_id));
+    const member = db
+      .prepare("SELECT id FROM members WHERE id = ? AND active = 1")
+      .get(Number(ip.member_id));
     const payDate = ip.date && DATE_RE.test(String(ip.date)) ? String(ip.date) : date;
     if (member && payDate) {
       const payCents =

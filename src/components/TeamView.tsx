@@ -77,7 +77,7 @@ export default function TeamView() {
     if (
       reset &&
       !window.confirm(
-        `Issue a new invite code for ${memberName}? Their current sign-in keeps working until the new code is used.`
+        `Reset access for ${memberName}? They are signed out everywhere and their password stops working until they claim the new code.`
       )
     )
       return;
@@ -146,11 +146,7 @@ export default function TeamView() {
                       <Ticket size={12} className="text-partial" />
                       <span className="font-bold tracking-[0.14em] text-navy">{m.invite_code}</span>
                       <CopyBtn value={m.invite_code} />
-                      {m.claimed === 1 ? (
-                        <span className="text-ink/45">pending reset</span>
-                      ) : (
-                        <span className="text-ink/45">share to sign up</span>
-                      )}
+                      <span className="text-ink/45">share to sign up</span>
                     </p>
                   ) : null}
                 </div>
@@ -169,7 +165,7 @@ export default function TeamView() {
                       <Shield size={13} /> Make admin
                     </Btn>
                   )}
-                  {m.claimed === 1 && !m.invite_code ? (
+                  {m.claimed === 1 && !m.invite_code && m.id !== me.id ? (
                     <Btn size="sm" variant="subtle" onClick={() => issueInvite(m.id, m.name, true)}>
                       <RotateCcw size={13} /> Reset access
                     </Btn>
